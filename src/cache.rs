@@ -1,8 +1,9 @@
 use crate::protocol::{EngineError, ErrorCode};
-use crate::workspace::Workspace;
+use crate::workspace::{io_error, Workspace};
 use lru::LruCache;
 use ropey::Rope;
 use serde_json::json;
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,41 +41,53 @@ impl RopeCache {
     }
 
     /// Get a "fresh" rope for a file:
-    /// - resolve path within repo root
-    /// - stat and compare (mtime, size)
-    /// - if changed or not cached -> reload from disk, replace cache entry
+    /// - open it through the repo-root capability (no escaping the root)
+    /// - stat the opened handle and compare (mtime, size)
+    /// - if changed or not cached -> read from that same handle, replace cache entry
+    ///
+    /// Returns the path relative to the repo root (the cache key) and the rope.
     pub fn get_fresh_rope(
         &mut self,
         ws: &Workspace,
         user_path: &str,
     ) -> Result<(PathBuf, &Rope), EngineError> {
-        let resolved = ws.resolve_path(user_path)?;
+        let rel = ws.rel_path(user_path)?;
 
-        let meta = std::fs::metadata(&resolved).map_err(|e| {
-            EngineError::new(ErrorCode::NotFound, "File not found")
-                .with_details(json!({ "path": user_path, "io": e.to_string() }))
-        })?;
-
+        let mut file = ws
+            .dir()
+            .open(&rel)
+            .map_err(|e| io_error(e, user_path, "Failed to open file"))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| io_error(e, user_path, "Failed to read file metadata"))?;
+        if meta.is_dir() {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArgument,
+                "Path is a directory, not a file",
+            )
+            .with_details(json!({ "path": user_path })));
+        }
         let fresh_meta = file_meta(&meta).map_err(|e| {
             EngineError::new(ErrorCode::IoError, "Failed to read file metadata")
                 .with_details(json!({ "path": user_path, "io": e.to_string() }))
         })?;
 
         // Use peek so we don't promote a stale entry that's about to be replaced.
-        let needs_reload = match self.entries.peek(&resolved) {
+        let needs_reload = match self.entries.peek(&rel) {
             None => true,
             Some(entry) => entry.meta != fresh_meta,
         };
 
         if needs_reload {
-            let text = std::fs::read_to_string(&resolved).map_err(|e| {
+            let mut text = String::new();
+            file.read_to_string(&mut text).map_err(|e| {
                 EngineError::new(ErrorCode::IoError, "Failed to read file as UTF-8 text")
                     .with_details(json!({ "path": user_path, "io": e.to_string() }))
             })?;
 
             let rope = Rope::from_str(&text);
             self.insert(
-                resolved.clone(),
+                rel.clone(),
                 CacheEntry {
                     meta: fresh_meta,
                     rope,
@@ -82,8 +95,8 @@ impl RopeCache {
             );
         }
 
-        let entry = self.entries.get(&resolved).unwrap();
-        Ok((resolved, &entry.rope))
+        let entry = self.entries.get(&rel).unwrap();
+        Ok((rel, &entry.rope))
     }
 
     /// After `apply_patch` writes the file, call this to update the cache
@@ -94,12 +107,12 @@ impl RopeCache {
         user_path: &str,
         rope: Rope,
     ) -> Result<(), EngineError> {
-        let resolved = ws.resolve_path(user_path)?;
+        let rel = ws.rel_path(user_path)?;
 
-        let meta = std::fs::metadata(&resolved).map_err(|e| {
-            EngineError::new(ErrorCode::IoError, "Failed to stat file after write")
-                .with_details(json!({ "path": user_path, "io": e.to_string() }))
-        })?;
+        let meta = ws
+            .dir()
+            .metadata(&rel)
+            .map_err(|e| io_error(e, user_path, "Failed to stat file after write"))?;
         let fresh_meta = file_meta(&meta).map_err(|e| {
             EngineError::new(
                 ErrorCode::IoError,
@@ -109,7 +122,7 @@ impl RopeCache {
         })?;
 
         self.insert(
-            resolved,
+            rel,
             CacheEntry {
                 meta: fresh_meta,
                 rope,
@@ -149,9 +162,9 @@ fn cache_max_bytes() -> usize {
         .unwrap_or(DEFAULT_MB * 1024 * 1024)
 }
 
-fn file_meta(meta: &std::fs::Metadata) -> std::io::Result<FileMeta> {
+fn file_meta(meta: &cap_std::fs::Metadata) -> std::io::Result<FileMeta> {
     let size = meta.len();
-    let modified: SystemTime = meta.modified()?;
+    let modified: SystemTime = meta.modified()?.into_std();
     let ns: i128 = match modified.duration_since(UNIX_EPOCH) {
         Ok(d) => (d.as_secs() as i128) * 1_000_000_000i128 + (d.subsec_nanos() as i128),
         Err(_) => 0,

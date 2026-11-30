@@ -31,7 +31,6 @@ pub enum ErrorCode {
     NotFound,
     PathOutsideRoot,
     DriftDetected,
-    SearchFailed,
     ParseFailed,
     IoError,
     #[allow(dead_code)]

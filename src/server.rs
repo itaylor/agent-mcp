@@ -3,7 +3,7 @@ use tokio::sync::Mutex;
 
 use rmcp::{
     handler::server::tool::ToolRouter,
-    model::{CallToolResult, Content, ServerCapabilities, ServerInfo},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
 };
 
@@ -11,7 +11,7 @@ use crate::{cache::RopeCache, ops, protocol::*, workspace::Workspace};
 
 fn to_tool_result<T: serde::Serialize>(result: Result<T, EngineError>) -> CallToolResult {
     match result {
-        Ok(r) => CallToolResult::success(vec![Content::text(
+        Ok(r) => CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&r).unwrap_or_else(|e| format!("{{\"error\": \"{e}\"}}")),
         )]),
         Err(e) => {
@@ -21,12 +21,7 @@ fn to_tool_result<T: serde::Serialize>(result: Result<T, EngineError>) -> CallTo
                 "details": e.details,
             }))
             .unwrap_or_else(|_| format!("{{\"error\": \"{}\"}}", e.message));
-            CallToolResult {
-                content: vec![Content::text(text)],
-                is_error: Some(true),
-                structured_content: None,
-                meta: None,
-            }
+            CallToolResult::error(vec![ContentBlock::text(text)])
         }
     }
 }
@@ -73,7 +68,9 @@ impl AgentMcp {
         Ok(to_tool_result(result))
     }
 
-    #[tool(description = "Search for text patterns in files using ripgrep with regex support")]
+    #[tool(
+        description = "Search for text patterns (regex or literal) in files under the repo; hidden files are skipped"
+    )]
     async fn search_text(
         &self,
         params: rmcp::handler::server::wrapper::Parameters<SearchTextArgs>,
@@ -175,18 +172,18 @@ impl AgentMcp {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for AgentMcp {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            instructions: Some(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(
                 "agent-mcp: high-performance file system operations for LLM agentic workflows. \
                 Provides file listing, text search, code exploration, patch application, \
-                and isolated Docker shell execution."
-                    .into(),
-            ),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            ..Default::default()
-        }
+                and isolated Docker shell execution.",
+            )
     }
 }

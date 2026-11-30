@@ -227,3 +227,27 @@ fn test_list_entry_types() {
     let dir_entry = res.entries.iter().find(|e| e.path == "subdir").unwrap();
     assert_eq!(dir_entry.entry_type, "dir");
 }
+
+#[test]
+fn test_hidden_directories_are_not_descended_into() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path();
+    fs::create_dir_all(root.join(".git/objects")).unwrap();
+    fs::write(root.join(".git/config"), "x").unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+    let ws = Workspace::new(root.to_string_lossy().to_string()).unwrap();
+
+    let res = run(
+        &ws,
+        ListDirArgs {
+            dir_path: ".".to_string(),
+            depth: 5,
+            include_hidden: false,
+            max_entries: 100,
+        },
+    )
+    .unwrap();
+    let paths: Vec<_> = res.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["src", "src/main.rs"]);
+}

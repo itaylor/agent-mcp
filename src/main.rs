@@ -4,6 +4,9 @@ mod protocol;
 mod server;
 mod workspace;
 
+#[cfg(test)]
+mod sandbox_test;
+
 use rmcp::{transport::stdio, ServiceExt};
 
 #[tokio::main]

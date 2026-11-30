@@ -29,7 +29,7 @@ impl DockerManager {
             }
         }
 
-        let container_name = format!("agent-mcp-{}", &format!("{:016x}", rand::random::<u64>()));
+        let container_name = format!("agent-mcp-{:016x}", rand::random::<u64>());
 
         let uid = get_uid();
         let gid = get_gid();
@@ -82,7 +82,13 @@ impl DockerManager {
             guard.take()
         };
         if let Some(id) = id {
-            let _ = Command::new("docker").args(["stop", &id]).output().await;
+            // `rm -f` instead of `stop`: the container's PID 1 is `sleep
+            // infinity`, which ignores SIGTERM, so `docker stop` would always
+            // wait out its 10s grace period before killing it.
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &id])
+                .output()
+                .await;
         }
     }
 
@@ -212,7 +218,7 @@ impl Drop for DockerManager {
         let id = self.container_id.lock().unwrap().take();
         if let Some(id) = id {
             let _ = std::process::Command::new("docker")
-                .args(["stop", &id])
+                .args(["rm", "-f", &id])
                 .output();
         }
     }

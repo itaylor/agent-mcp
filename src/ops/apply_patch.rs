@@ -2,10 +2,10 @@ use crate::cache::RopeCache;
 use crate::protocol::{
     AppliedEditSummary, ApplyPatchArgs, ApplyPatchResult, EngineError, ErrorCode, PatchEdit,
 };
-use crate::workspace::Workspace;
+use crate::workspace::{io_error, Workspace};
+use cap_std::fs::OpenOptions;
 use ropey::Rope;
 use serde_json::json;
-use std::fs;
 use std::io::Write;
 
 pub fn run(
@@ -329,37 +329,50 @@ fn byte_to_line(content: &str, byte_idx: usize) -> u32 {
     prefix.lines().count() as u32
 }
 
+/// Write `rope` to `user_path` atomically: write a uniquely named temp file
+/// next to it (same directory, so the rename can't cross filesystems), copy
+/// the original file's permissions, then rename over the original. All of it
+/// goes through the repo-root capability.
 fn write_file_atomic(ws: &Workspace, user_path: &str, rope: &Rope) -> Result<(), EngineError> {
-    let resolved = ws.resolve_path(user_path)?;
+    let rel = ws.rel_path(user_path)?;
+    let dir = ws.dir();
 
-    // Write to a temporary file first
-    let tmp_path = resolved.with_extension("tmp");
+    let file_name = rel.file_name().map(|n| n.to_string_lossy().to_string());
+    let Some(file_name) = file_name else {
+        return Err(
+            EngineError::new(ErrorCode::InvalidArgument, "Path is not a file")
+                .with_details(json!({ "path": user_path })),
+        );
+    };
+    let tmp_rel = rel.with_file_name(format!(
+        ".{file_name}.{:016x}.agent-mcp.tmp",
+        rand::random::<u64>()
+    ));
 
-    {
-        let mut file = fs::File::create(&tmp_path).map_err(|e| {
-            EngineError::new(ErrorCode::IoError, "Failed to create temporary file")
-                .with_details(json!({ "path": user_path, "io": e.to_string() }))
-        })?;
+    let original_permissions = dir.metadata(&rel).ok().map(|m| m.permissions());
 
+    let write_tmp = || -> std::io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = dir.open_with(&tmp_rel, &options)?;
         for chunk in rope.chunks() {
-            file.write_all(chunk.as_bytes()).map_err(|e| {
-                EngineError::new(ErrorCode::IoError, "Failed to write to temporary file")
-                    .with_details(json!({ "path": user_path, "io": e.to_string() }))
-            })?;
+            file.write_all(chunk.as_bytes())?;
         }
+        if let Some(perms) = original_permissions {
+            file.set_permissions(perms)?;
+        }
+        file.sync_all()
+    };
 
-        file.sync_all().map_err(|e| {
-            EngineError::new(ErrorCode::IoError, "Failed to sync temporary file")
-                .with_details(json!({ "path": user_path, "io": e.to_string() }))
-        })?;
+    if let Err(e) = write_tmp() {
+        let _ = dir.remove_file(&tmp_rel);
+        return Err(io_error(e, user_path, "Failed to write temporary file"));
     }
 
     // Atomic rename
-    fs::rename(&tmp_path, &resolved).map_err(|e| {
-        // Clean up temp file on error
-        let _ = fs::remove_file(&tmp_path);
-        EngineError::new(ErrorCode::IoError, "Failed to rename temporary file")
-            .with_details(json!({ "path": user_path, "io": e.to_string() }))
+    dir.rename(&tmp_rel, dir, &rel).map_err(|e| {
+        let _ = dir.remove_file(&tmp_rel);
+        io_error(e, user_path, "Failed to rename temporary file")
     })?;
 
     Ok(())

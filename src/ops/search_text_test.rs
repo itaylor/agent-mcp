@@ -218,7 +218,7 @@ immer@^10.0.0:
     let res = result.unwrap();
     // Should find at least one match
     assert!(
-        res.matches.len() > 0,
+        !res.matches.is_empty(),
         "Expected to find 'react' in yarn.lock but got no matches"
     );
 
@@ -263,37 +263,6 @@ fn test_search_with_wildcard_glob() {
 }
 
 #[test]
-fn test_debug_ripgrep_command() {
-    use std::process::Command;
-
-    let (_temp_dir, ws) = setup_test_workspace();
-    fs::write(ws.repo_root().join("yarn.lock"), "react here\n").unwrap();
-
-    // Run ripgrep manually to see what happens
-    let mut cmd = Command::new("rg");
-    cmd.arg("--json")
-        .arg("--no-messages")
-        .arg("--max-count")
-        .arg("50")
-        .arg("--ignore-case")
-        .arg("--fixed-strings")
-        .arg("--no-ignore")
-        .arg("--glob")
-        .arg("yarn.lock")
-        .arg("react")
-        .arg(".")
-        .current_dir(ws.repo_root());
-
-    let output = cmd.output().unwrap();
-
-    println!("Exit status: {:?}", output.status);
-    println!("Stdout: {}", String::from_utf8_lossy(&output.stdout));
-    println!("Stderr: {}", String::from_utf8_lossy(&output.stderr));
-
-    assert!(output.status.success() || output.status.code() == Some(1));
-}
-
-#[test]
 fn test_search_with_debug_output() {
     let (_temp_dir, ws) = setup_test_workspace();
     fs::write(ws.repo_root().join("yarn.lock"), "react here\n").unwrap();
@@ -329,7 +298,7 @@ fn test_search_with_debug_output() {
 
     assert!(result.is_ok());
     let res = result.unwrap();
-    assert!(res.matches.len() > 0, "Expected matches but got none");
+    assert!(!res.matches.is_empty(), "Expected matches but got none");
 }
 
 #[test]
@@ -510,4 +479,291 @@ fn test_line_truncation_match_at_end() {
         !match_text.ends_with("chars]"),
         "Should not have suffix indicator when match is at end"
     );
+}
+
+fn args(pattern: &str) -> SearchTextArgs {
+    SearchTextArgs {
+        pattern: pattern.to_string(),
+        cwd: None,
+        globs: vec![],
+        case_sensitive: Some(false),
+        regex: Some(true),
+        no_ignore: true,
+        max_matches: 200,
+        max_per_file: 50,
+        max_line_length: 200,
+    }
+}
+
+#[test]
+fn test_pattern_that_looks_like_a_flag_is_a_pattern() {
+    // With the old `rg` subprocess, `--pre=<cmd>` was parsed as a flag and ran
+    // <cmd> on the host for every file searched.
+    let (_temp_dir, ws) = setup_test_workspace();
+    let marker = ws.repo_root().join("pre-ran");
+    let script = ws.repo_root().join("x.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch {}\ncat \"$1\"\n", marker.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        ws.repo_root().join("a.txt"),
+        "uses --pre=./x.sh literally\n",
+    )
+    .unwrap();
+
+    let mut a = args("--pre=./x.sh");
+    a.regex = Some(false);
+    let res = run(&ws, a).unwrap();
+
+    assert!(!marker.exists(), "pattern must never be executed");
+    assert_eq!(res.matches.len(), 1);
+    assert_eq!(res.matches[0].file_path, "./a.txt");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_symlink_to_file_outside_root_is_not_searched() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let outside = TempDir::new().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "TOP_SECRET_VALUE\n").unwrap();
+    std::os::unix::fs::symlink(&secret, ws.repo_root().join("link.txt")).unwrap();
+
+    let res = run(&ws, args("TOP_SECRET_VALUE")).unwrap();
+    assert!(
+        res.matches.is_empty(),
+        "followed a symlink out of the root: {:?}",
+        res.matches
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_symlinked_directory_outside_root_is_not_searched() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("secret.txt"), "TOP_SECRET_VALUE\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), ws.repo_root().join("linkdir")).unwrap();
+
+    let res = run(&ws, args("TOP_SECRET_VALUE")).unwrap();
+    assert!(
+        res.matches.is_empty(),
+        "followed a symlink out of the root: {:?}",
+        res.matches
+    );
+
+    // Naming the symlinked directory as cwd is rejected by the workspace.
+    let mut a = args("TOP_SECRET_VALUE");
+    a.cwd = Some("linkdir".to_string());
+    let err = run(&ws, a).unwrap_err();
+    assert!(matches!(err.code, ErrorCode::PathOutsideRoot));
+}
+
+#[test]
+fn test_cwd_traversal_is_rejected() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let mut a = args("x");
+    a.cwd = Some("../".to_string());
+    assert!(matches!(
+        run(&ws, a).unwrap_err().code,
+        ErrorCode::PathOutsideRoot
+    ));
+}
+
+#[test]
+fn test_invalid_regex_is_invalid_argument() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let err = run(&ws, args("foo(")).unwrap_err();
+    assert!(matches!(err.code, ErrorCode::InvalidArgument));
+}
+
+#[test]
+fn test_regex_and_case_sensitivity() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::write(
+        ws.repo_root().join("a.txt"),
+        "fn alpha()\nFN BETA()\nlet x = 1;\n",
+    )
+    .unwrap();
+
+    let res = run(&ws, args(r"fn \w+\(")).unwrap();
+    assert_eq!(res.matches.len(), 2);
+
+    let mut a = args(r"fn \w+\(");
+    a.case_sensitive = Some(true);
+    let res = run(&ws, a).unwrap();
+    assert_eq!(res.matches.len(), 1);
+    assert_eq!(res.matches[0].line, 1);
+    assert_eq!(res.matches[0].text, "fn alpha()");
+}
+
+#[test]
+fn test_fixed_strings_do_not_interpret_regex() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::write(ws.repo_root().join("a.txt"), "a.b\naxb\n").unwrap();
+    let mut a = args("a.b");
+    a.regex = Some(false);
+    let res = run(&ws, a).unwrap();
+    assert_eq!(res.matches.len(), 1);
+    assert_eq!(res.matches[0].text, "a.b");
+}
+
+#[test]
+fn test_line_column_and_path_relative_to_cwd() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let dir = ws.repo_root().join("src/nested");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("f.txt"), "one\n    two NEEDLE\n").unwrap();
+
+    let mut a = args("NEEDLE");
+    a.cwd = Some("src".to_string());
+    let res = run(&ws, a).unwrap();
+    assert_eq!(res.matches.len(), 1);
+    let m = &res.matches[0];
+    assert_eq!(m.file_path, "./nested/f.txt");
+    assert_eq!(m.line, 2);
+    assert_eq!(m.column, Some(9));
+    assert_eq!(m.text, "two NEEDLE");
+}
+
+#[test]
+fn test_max_per_file() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::write(ws.repo_root().join("a.txt"), "hit\nhit\nhit\nhit\n").unwrap();
+    fs::write(ws.repo_root().join("b.txt"), "hit\n").unwrap();
+    let mut a = args("hit");
+    a.max_per_file = 2;
+    let res = run(&ws, a).unwrap();
+    assert_eq!(res.matches.len(), 3);
+    assert!(!res.truncated);
+}
+
+#[test]
+fn test_max_matches_sets_truncated_deterministically() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    for i in 0..10 {
+        fs::write(ws.repo_root().join(format!("f{i}.txt")), "hit\n").unwrap();
+    }
+    let mut a = args("hit");
+    a.max_matches = 3;
+    let res = run(&ws, a).unwrap();
+    assert_eq!(res.matches.len(), 3);
+    assert!(res.truncated);
+    let paths: Vec<_> = res.matches.iter().map(|m| m.file_path.as_str()).collect();
+    assert_eq!(paths, ["./f0.txt", "./f1.txt", "./f2.txt"]);
+}
+
+#[test]
+fn test_exactly_max_matches_is_not_truncated() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::write(ws.repo_root().join("a.txt"), "hit\nhit\n").unwrap();
+    let mut a = args("hit");
+    a.max_matches = 2;
+    let res = run(&ws, a).unwrap();
+    assert_eq!(res.matches.len(), 2);
+    assert!(!res.truncated);
+}
+
+#[test]
+fn test_hidden_files_and_binary_files_are_skipped() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::write(ws.repo_root().join(".hidden.txt"), "NEEDLE\n").unwrap();
+    fs::create_dir(ws.repo_root().join(".git")).unwrap();
+    fs::write(ws.repo_root().join(".git/config"), "NEEDLE\n").unwrap();
+    fs::write(ws.repo_root().join("bin.dat"), b"NEEDLE\n\x00\x01\x02").unwrap();
+    fs::write(ws.repo_root().join("ok.txt"), "NEEDLE\n").unwrap();
+
+    let res = run(&ws, args("NEEDLE")).unwrap();
+    let paths: Vec<_> = res.matches.iter().map(|m| m.file_path.as_str()).collect();
+    assert_eq!(paths, ["./ok.txt"]);
+}
+
+#[test]
+fn test_gitignore_respected_only_when_no_ignore_is_false() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::create_dir(ws.repo_root().join(".git")).unwrap();
+    fs::write(ws.repo_root().join(".gitignore"), "ignored/\n").unwrap();
+    fs::create_dir(ws.repo_root().join("ignored")).unwrap();
+    fs::write(ws.repo_root().join("ignored/a.txt"), "NEEDLE\n").unwrap();
+    fs::write(ws.repo_root().join("kept.txt"), "NEEDLE\n").unwrap();
+
+    // Default (noIgnore: true) searches everything that isn't hidden.
+    let res = run(&ws, args("NEEDLE")).unwrap();
+    assert_eq!(res.matches.len(), 2);
+
+    let mut a = args("NEEDLE");
+    a.no_ignore = false;
+    let res = run(&ws, a).unwrap();
+    let paths: Vec<_> = res.matches.iter().map(|m| m.file_path.as_str()).collect();
+    assert_eq!(paths, ["./kept.txt"]);
+}
+
+#[test]
+fn test_negated_glob_excludes() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::write(ws.repo_root().join("a.rs"), "NEEDLE\n").unwrap();
+    fs::write(ws.repo_root().join("b.txt"), "NEEDLE\n").unwrap();
+    let mut a = args("NEEDLE");
+    a.globs = vec!["!*.rs".to_string()];
+    let res = run(&ws, a).unwrap();
+    let paths: Vec<_> = res.matches.iter().map(|m| m.file_path.as_str()).collect();
+    assert_eq!(paths, ["./b.txt"]);
+}
+
+#[test]
+fn test_truncation_with_multibyte_characters_does_not_panic() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let content = format!("{}FINDME{}\n", "é".repeat(500), "日本".repeat(500));
+    fs::write(ws.repo_root().join("wide.txt"), content).unwrap();
+    let res = run(&ws, args("FINDME")).unwrap();
+    assert_eq!(res.matches.len(), 1);
+    let text = &res.matches[0].text;
+    assert!(text.contains("FINDME"), "{text}");
+    assert!(text.starts_with("[+") && text.ends_with("chars]"), "{text}");
+}
+
+#[test]
+fn test_gitignore_layers_from_repo_root_and_nested_dirs() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let root = ws.repo_root();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    fs::create_dir_all(root.join("src/gen")).unwrap();
+    fs::write(root.join("src/.gitignore"), "gen/\n!keep.log\n").unwrap();
+    fs::write(root.join("src/a.txt"), "NEEDLE\n").unwrap();
+    fs::write(root.join("src/b.log"), "NEEDLE\n").unwrap();
+    fs::write(root.join("src/keep.log"), "NEEDLE\n").unwrap();
+    fs::write(root.join("src/gen/c.txt"), "NEEDLE\n").unwrap();
+
+    // Searching from src/ still applies the repo root's .gitignore.
+    let mut a = args("NEEDLE");
+    a.cwd = Some("src".to_string());
+    a.no_ignore = false;
+    let res = run(&ws, a).unwrap();
+    let paths: Vec<_> = res.matches.iter().map(|m| m.file_path.as_str()).collect();
+    assert_eq!(paths, ["./a.txt", "./keep.log"]);
+}
+
+#[test]
+fn test_dot_ignore_applies_without_git() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    let root = ws.repo_root();
+    fs::write(root.join(".gitignore"), "a.txt\n").unwrap();
+    fs::write(root.join(".ignore"), "b.txt\n").unwrap();
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(root.join(n), "NEEDLE\n").unwrap();
+    }
+    let mut a = args("NEEDLE");
+    a.no_ignore = false;
+    let res = run(&ws, a).unwrap();
+    let paths: Vec<_> = res.matches.iter().map(|m| m.file_path.as_str()).collect();
+    // No .git here, so .gitignore doesn't apply (as in ripgrep); .ignore does.
+    assert_eq!(paths, ["./a.txt", "./c.txt"]);
 }

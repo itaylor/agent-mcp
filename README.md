@@ -12,16 +12,24 @@ A single Rust binary that speaks the MCP stdio protocol directly via [`rmcp`](ht
 
 - **MCP transport**: stdio (JSON-RPC over stdin/stdout)
 - **File cache**: Ropey-based rope cache with (mtime, size) invalidation
-- **Search**: ripgrep subprocess
+- **Search**: in-process, using ripgrep's library crates (`ignore`, `grep-regex`, `grep-searcher`); no `rg` binary needed
 - **Code parsing**: tree-sitter (TypeScript/JavaScript, Rust, Java)
 - **Docker isolation**: persistent container managed internally
+- **Filesystem confinement**: every file tool (including search, `list_dir` and `explore_code`) goes
+  through a [`cap-std`](https://github.com/bytecodealliance/cap-std) `Dir` capability opened on
+  `REPO_ROOT`. Paths that would leave it — absolute paths, `..`, or symlinks pointing outside, at
+  any position in the path — are refused with `PATH_OUTSIDE_ROOT`. On Linux this is enforced by the
+  kernel (`openat2` with `RESOLVE_BENEATH`), so a symlink swapped in between a check and an open
+  can't escape either. Symlinks that stay inside the repo work normally; `delete_file` on a symlink
+  removes the link, not its target. Only `docker_shell` runs commands, and it does so in the
+  container.
 
 ## Tools
 
 | Tool | Description |
 |------|-------------|
 | `list_dir` | Directory tree listing with depth control and hidden file filtering |
-| `search_text` | Fast text search via ripgrep with regex support |
+| `search_text` | Fast regex/literal text search (ripgrep's engine, in-process) |
 | `read_excerpt` | Read specific line ranges from files (hard limit: 100KB) |
 | `read_file` | Read entire file contents (hard limit: 100KB) |
 | `explore_code` | Extract code symbols using tree-sitter |
@@ -34,17 +42,8 @@ A single Rust binary that speaks the MCP stdio protocol directly via [`rmcp`](ht
 
 ## Prerequisites
 
-- **Rust**: 1.70+ with Cargo
-- **ripgrep**: Must be in `PATH`
+- **Rust**: 1.90+ with Cargo (required by rmcp 3)
 - **Docker**: Required for `docker_shell` tool only
-
-```bash
-# macOS
-brew install ripgrep
-
-# Ubuntu/Debian
-apt install ripgrep
-```
 
 ## Build
 
@@ -158,9 +157,8 @@ Replace `<VERSION>` with the release tag (e.g. `v0.1.0`) and the target triple w
 |------|---------|
 | `INVALID_ARGUMENT` | Bad input parameters |
 | `NOT_FOUND` | File or directory not found |
-| `PATH_OUTSIDE_ROOT` | Path traversal attempt blocked |
+| `PATH_OUTSIDE_ROOT` | Path is absolute, uses `..`, or resolves outside `REPO_ROOT` (e.g. via a symlink) |
 | `DRIFT_DETECTED` | Anchor not found or file changed unexpectedly |
-| `SEARCH_FAILED` | ripgrep execution failed |
 | `PARSE_FAILED` | tree-sitter parsing failed |
 | `IO_ERROR` | Filesystem operation failed |
 | `INTERNAL` | Unexpected error |

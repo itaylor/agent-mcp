@@ -626,4 +626,4 @@ Use `cwd` and `globs` to narrow search results:
 - Check regex syntax
 - Try case-insensitive search
 - Verify `cwd` and `globs` filters
-- Ensure ripgrep is installed
+- Hidden files (dotfiles) are never searched; pass `noIgnore: false` only if you want `.gitignore` honored

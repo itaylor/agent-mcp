@@ -5,6 +5,69 @@ All notable changes to the Agent MCP Server project will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0]
+
+### Security
+
+- **`search_text` could run arbitrary commands on the host.** The pattern was passed to the `rg`
+  subprocess as a bare argument, so a pattern such as `--pre=./x.sh` was parsed as ripgrep's
+  `--pre` flag and ran `./x.sh` on the host (outside the `docker_shell` container) for every file
+  searched. An agent with `docker_shell` could create and `chmod +x` that script in the mounted
+  repo. Search no longer spawns a process at all (see below).
+
+- **All file tools are confined to the repo root by a capability** (`cap-std`), replacing the
+  previous check-then-open path validation (canonicalize, compare prefix, then open by path). That
+  left a window where an agent with `docker_shell` could swap a path component for a symlink
+  pointing outside the repo after the check and before the open. Now every open, read, write,
+  create, rename, delete and directory walk is resolved relative to a `Dir` handle on the repo
+  root; on Linux the kernel enforces it (`openat2` + `RESOLVE_BENEATH`). Applies to `read_file`,
+  `read_excerpt`, `explore_code`, `apply_patch`, `create_file`, `create_directory`, `delete_file`,
+  `read_file_info`, `list_dir` and `search_text`.
+- **`delete_file` could delete the whole repo.** An empty path (or `.`) resolved to the repo root and
+  was removed recursively. It is now refused with `INVALID_ARGUMENT`.
+- `delete_file` on a symlink removes the link itself. Previously the path was canonicalized first, so
+  deleting a symlink deleted its target (a file or a whole directory elsewhere in the repo) and left
+  the link.
+
+### Changed
+
+- `list_dir` no longer descends into hidden directories when `includeHidden` is false (it used to
+  hide `.git` but still list `.git/config` etc.), and lists entries in name order.
+- `apply_patch` writes its temp file under a unique hidden name (it used `<name>.tmp`, overwriting
+  any real `foo.tmp` next to `foo.ts`) and keeps the original file's permissions (a patched script
+  used to lose its executable bit).
+- `read_file` takes the size and the contents from the same open handle and never reads more than
+  the limit, even if the file grows in between.
+- Errors for paths that resolve outside the root are `PATH_OUTSIDE_ROOT`; a missing file is
+  `NOT_FOUND` in every tool.
+- **`search_text` runs in-process** using ripgrep's library crates (`ignore`, `grep-regex`,
+  `grep-searcher`) instead of spawning `rg`. ripgrep no longer needs to be installed. Behavior is
+  the same as before (regex or fixed strings, case-insensitive unless `caseSensitive`, `globs`
+  with `!` negation, `noIgnore`, hidden files and binary files skipped, `./`-prefixed paths
+  relative to `cwd`), with these differences:
+  - results are in sorted path order, so `maxMatches` truncation is deterministic;
+  - symlinks are never followed or searched;
+  - the directory walk uses the repo-root capability; `.gitignore`/`.ignore` files are read from the
+    repo root down (never above it), and the user's global git excludes file is not read;
+  - an invalid pattern or glob returns `INVALID_ARGUMENT` (the `SEARCH_FAILED` code is gone);
+  - long-line truncation no longer panics on multibyte UTF-8, and the match column is relative
+    to the reported (trimmed) text when centering the window.
+- Minimum Rust version is now 1.90 (required by rmcp 3).
+
+- **rmcp 3.12** (was 0.15). The server now speaks the current MCP protocol, including the stateless
+  `server/discover` probe that newer clients (e.g. `@ai-sdk/mcp` 2.x) send before `initialize`.
+  rmcp 0.15 treated that probe as a fatal protocol error and exited, so those clients could not
+  connect at all.
+- The server now identifies itself as `agent-mcp` with the crate version in `serverInfo` (it
+  previously reported rmcp's build info).
+- Tool errors are built with `CallToolResult::error`; the result shape seen by clients is unchanged
+  apart from the `resultType: "complete"` field added by the newer protocol.
+- All dependencies upgraded to their latest stable versions: tree-sitter 0.27 with grammars
+  `tree-sitter-typescript` 0.23, `tree-sitter-rust` 0.24, `tree-sitter-java` 0.23 (now loaded via
+  their `LANGUAGE` constants), `lru` 0.19, `rand` 0.10, `walkdir` 2.5, `tempfile` 3.27.
+  `ropey` stays on 1.x and `libc` on 0.2 because their newer releases are pre-releases.
+- Removed the unused `thiserror` dependency.
+
 ## [Unreleased]
 
 ### Fixed

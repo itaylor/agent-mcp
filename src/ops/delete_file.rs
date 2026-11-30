@@ -1,43 +1,34 @@
 use crate::protocol::{DeleteFileArgs, DeleteFileResult, EngineError, ErrorCode};
-use crate::workspace::Workspace;
+use crate::workspace::{io_error, Workspace};
 use serde_json::json;
-use std::fs;
+use std::path::Path;
 
 pub fn run(ws: &Workspace, args: DeleteFileArgs) -> Result<DeleteFileResult, EngineError> {
-    let resolved = ws.resolve_path(&args.file_path)?;
+    let rel = ws.rel_path(&args.file_path)?;
 
-    // Check if path exists
-    if !resolved.exists() {
-        return Err(
-            EngineError::new(ErrorCode::NotFound, "File or directory not found")
-                .with_details(json!({ "path": args.file_path })),
-        );
+    if rel == Path::new(".") {
+        return Err(EngineError::new(
+            ErrorCode::InvalidArgument,
+            "Refusing to delete the repo root",
+        )
+        .with_details(json!({ "path": args.file_path })));
     }
 
-    // Delete based on type
-    let metadata = fs::metadata(&resolved).map_err(|e| {
-        EngineError::new(ErrorCode::IoError, "Failed to read file metadata").with_details(json!({
-            "path": args.file_path,
-            "io": e.to_string()
-        }))
-    })?;
+    // Don't follow a symlink at the final component: deleting a symlink
+    // removes the link, never what it points to.
+    let metadata = ws
+        .dir()
+        .symlink_metadata(&rel)
+        .map_err(|e| io_error(e, &args.file_path, "Failed to read file metadata"))?;
 
     if metadata.is_dir() {
-        // Remove directory recursively
-        fs::remove_dir_all(&resolved).map_err(|e| {
-            EngineError::new(ErrorCode::IoError, "Failed to delete directory").with_details(json!({
-                "path": args.file_path,
-                "io": e.to_string()
-            }))
-        })?;
+        ws.dir()
+            .remove_dir_all(&rel)
+            .map_err(|e| io_error(e, &args.file_path, "Failed to delete directory"))?;
     } else {
-        // Remove file
-        fs::remove_file(&resolved).map_err(|e| {
-            EngineError::new(ErrorCode::IoError, "Failed to delete file").with_details(json!({
-                "path": args.file_path,
-                "io": e.to_string()
-            }))
-        })?;
+        ws.dir()
+            .remove_file(&rel)
+            .map_err(|e| io_error(e, &args.file_path, "Failed to delete file"))?;
     }
 
     Ok(DeleteFileResult {

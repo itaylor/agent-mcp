@@ -1,5 +1,6 @@
 use super::*;
 use crate::workspace::Workspace;
+use std::fs;
 use tempfile::TempDir;
 
 fn setup_test_workspace() -> (TempDir, Workspace) {

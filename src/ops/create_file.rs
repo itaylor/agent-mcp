@@ -1,10 +1,10 @@
 use crate::protocol::{CreateFileArgs, CreateFileResult, EngineError, ErrorCode};
-use crate::workspace::Workspace;
+use crate::workspace::{create_dir_all, io_error, Workspace};
 use serde_json::json;
-use std::fs;
+use std::io;
 
 pub fn run(ws: &Workspace, args: CreateFileArgs) -> Result<CreateFileResult, EngineError> {
-    let resolved = ws.resolve_path(&args.file_path)?;
+    let rel = ws.rel_path(&args.file_path)?;
 
     // Only support utf8 encoding for now
     if args.encoding.to_lowercase() != "utf8" && args.encoding.to_lowercase() != "utf-8" {
@@ -16,36 +16,33 @@ pub fn run(ws: &Workspace, args: CreateFileArgs) -> Result<CreateFileResult, Eng
     }
 
     // Create parent directories if they don't exist
-    if let Some(parent) = resolved.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| {
-                EngineError::new(ErrorCode::IoError, "Failed to create parent directories")
-                    .with_details(json!({
-                        "path": args.file_path,
-                        "io": e.to_string()
-                    }))
-            })?;
+    if let Some(parent) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_dir_all(
+            ws,
+            parent,
+            &args.file_path,
+            "Failed to create parent directories",
+        )?;
+    }
+
+    let already_exists = match ws.dir().metadata(&rel) {
+        Ok(m) if m.is_dir() => {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArgument,
+                "Path exists and is a directory",
+            )
+            .with_details(json!({ "path": args.file_path })));
         }
-    }
-
-    // Check if path exists and is a directory
-    if resolved.exists() && resolved.is_dir() {
-        return Err(
-            EngineError::new(ErrorCode::InvalidArgument, "Path exists and is a directory")
-                .with_details(json!({ "path": args.file_path })),
-        );
-    }
-
-    let already_exists = resolved.exists();
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(io_error(e, &args.file_path, "Failed to read file metadata")),
+    };
 
     // Write the file
     let bytes_written = args.contents.len();
-    fs::write(&resolved, &args.contents).map_err(|e| {
-        EngineError::new(ErrorCode::IoError, "Failed to write file").with_details(json!({
-            "path": args.file_path,
-            "io": e.to_string()
-        }))
-    })?;
+    ws.dir()
+        .write(&rel, &args.contents)
+        .map_err(|e| io_error(e, &args.file_path, "Failed to write file"))?;
 
     Ok(CreateFileResult {
         file_path: args.file_path,

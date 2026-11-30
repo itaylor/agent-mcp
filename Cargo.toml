@@ -1,6 +1,6 @@
 [package]
 name = "agent-mcp"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
@@ -9,25 +9,28 @@ name = "agent-mcp"
 path = "src/main.rs"
 
 [dependencies]
-rmcp = { version = "0.15", features = ["server", "macros", "schemars", "transport-io"] }
+rmcp = { version = "3.12", features = ["server", "macros", "schemars", "transport-io"] }
 tokio = { version = "1", features = ["full"] }
 schemars = "1"
 ropey = "1.6"
-tree-sitter = "0.20"
-tree-sitter-typescript = "0.20"
-tree-sitter-rust = "0.20"
-tree-sitter-java = "0.20"
+tree-sitter = "0.27"
+tree-sitter-typescript = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-java = "0.23"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
-thiserror = "1.0"
-lru = "0.16"
-walkdir = "2.4"
-rand = "0.8"
+lru = "0.19"
+ignore = "0.4.35"
+cap-std = "4.0.3"
+grep-searcher = "0.1.18"
+grep-regex = "0.1.15"
+grep-matcher = "0.1.10"
+rand = "0.10"
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3.8"
+tempfile = "3.27"
 tokio = { version = "1", features = ["full", "test-util"] }
 
 [profile.release]

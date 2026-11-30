@@ -18,7 +18,7 @@ pub fn run(
 
     // Parse with tree-sitter
     let mut parser = Parser::new();
-    parser.set_language(language_info.language).map_err(|e| {
+    parser.set_language(&language_info.language).map_err(|e| {
         EngineError::new(ErrorCode::ParseFailed, "Failed to set language")
             .with_details(json!({ "error": e.to_string() }))
     })?;
@@ -71,23 +71,23 @@ fn detect_language(file_path: &str) -> Result<LanguageInfo, EngineError> {
     match ext {
         "ts" => Ok(LanguageInfo {
             name: "ts",
-            language: tree_sitter_typescript::language_typescript(),
+            language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         }),
         "tsx" => Ok(LanguageInfo {
             name: "tsx",
-            language: tree_sitter_typescript::language_tsx(),
+            language: tree_sitter_typescript::LANGUAGE_TSX.into(),
         }),
         "js" | "jsx" => Ok(LanguageInfo {
             name: "js",
-            language: tree_sitter_typescript::language_typescript(),
+            language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         }),
         "rs" => Ok(LanguageInfo {
             name: "rust",
-            language: tree_sitter_rust::language(),
+            language: tree_sitter_rust::LANGUAGE.into(),
         }),
         "java" => Ok(LanguageInfo {
             name: "java",
-            language: tree_sitter_java::language(),
+            language: tree_sitter_java::LANGUAGE.into(),
         }),
         _ => Err(
             EngineError::new(ErrorCode::InvalidArgument, "Unsupported file type")
