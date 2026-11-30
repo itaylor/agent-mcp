@@ -33,6 +33,8 @@ impl DockerManager {
 
         let uid = get_uid();
         let gid = get_gid();
+        let home_mount = format!("{CONTAINER_HOME}:rw,exec,uid={uid},gid={gid},mode=0700");
+        let home_env = format!("HOME={CONTAINER_HOME}");
 
         let output = Command::new("docker")
             .args([
@@ -41,8 +43,24 @@ impl DockerManager {
                 "--rm",
                 "--name",
                 &container_name,
+                // Run as the invoking user against the bind-mounted repo. With
+                // a daemon using `userns-remap`, that UID would otherwise be
+                // shifted (e.g. 1000 -> 101000 on the host) and the repo would
+                // be read-only inside the container. `--userns=host` keeps the
+                // container's own mount/pid/net namespaces; it only stops the
+                // UID shift, and is a no-op on daemons without remapping.
+                "--userns=host",
                 "--user",
                 &format!("{}:{}", uid, gid),
+                // A home directory the container user owns. The invoking UID
+                // usually owns no home in the image (and under userns-remap
+                // the image's own home dirs show up with shifted owners), so
+                // npm/git/pip caches would fail with EACCES. Lives as long as
+                // the container; `exec` so tools cached there (e.g. npx) run.
+                "--tmpfs",
+                &home_mount,
+                "-e",
+                &home_env,
                 "-v",
                 &format!("{}:/workspace", self.repo_root),
                 "-w",
@@ -210,6 +228,9 @@ impl DockerManager {
         }
     }
 }
+
+/// Home directory of the container user (a tmpfs it owns).
+const CONTAINER_HOME: &str = "/home/agent-mcp";
 
 impl Drop for DockerManager {
     fn drop(&mut self) {

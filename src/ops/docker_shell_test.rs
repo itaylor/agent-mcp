@@ -210,3 +210,75 @@ async fn test_workspace_mounted() {
 
     mgr.stop().await;
 }
+
+#[tokio::test]
+async fn test_container_can_write_to_workspace_as_invoking_user() {
+    if !docker_available().await {
+        eprintln!("skipping: docker not available");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("existing.txt"), "a\n").unwrap();
+    let mgr = DockerManager::new(
+        dir.path().to_string_lossy().to_string(),
+        "ubuntu:24.04".to_string(),
+    );
+
+    let result = mgr
+        .run(DockerShellArgs {
+            command: "echo b >> existing.txt && mkdir -p out && echo c > out/new.txt".to_string(),
+            timeout_ms: 30_000,
+            work_dir: ".".to_string(),
+        })
+        .await
+        .expect("command should run");
+    mgr.stop().await;
+    assert!(result.success, "write failed: {:?}", result.output);
+
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("existing.txt")).unwrap(),
+        "a\nb\n"
+    );
+    // Files created in the container belong to the invoking user on the host.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(dir.path().join("out/new.txt")).unwrap();
+        assert_eq!(meta.uid(), get_uid());
+    }
+}
+
+#[tokio::test]
+async fn test_container_user_has_writable_home() {
+    if !docker_available().await {
+        eprintln!("skipping: docker not available");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    // node:24 is the image waterfell uses; its /home/node is not owned by an
+    // arbitrary invoking UID, which is what broke `npm install` (EACCES on ~/.npm).
+    let mgr = DockerManager::new(
+        dir.path().to_string_lossy().to_string(),
+        "node:24".to_string(),
+    );
+    let result = mgr
+        .run(DockerShellArgs {
+            command: "echo \"$HOME\" && mkdir -p ~/.npm/_cacache && touch ~/.npm/x && \
+                      printf '#!/bin/sh\\necho ran' > ~/t.sh && chmod +x ~/t.sh && ~/t.sh"
+                .to_string(),
+            timeout_ms: 60_000,
+            work_dir: ".".to_string(),
+        })
+        .await
+        .expect("command should run");
+    mgr.stop().await;
+    let stdout: String = result
+        .output
+        .iter()
+        .filter(|(_, s)| s == "stdout")
+        .map(|(t, _)| t.as_str())
+        .collect();
+    assert!(result.success, "home not writable: {:?}", result.output);
+    assert!(stdout.starts_with("/home/agent-mcp\n"), "{stdout:?}");
+    assert!(stdout.contains("ran"), "{stdout:?}");
+}

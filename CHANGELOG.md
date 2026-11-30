@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `docker_shell` runs its container with `--userns=host`. On a Docker daemon with `userns-remap`,
+  the container's `--user <uid>:<gid>` was shifted to an unmapped host UID, so the mounted repo was
+  read-only inside the container (`npm install`, builds and git all failed). The container keeps
+  its own mount, PID and network namespaces; the flag is a no-op on daemons without remapping.
+- The `docker_shell` container user gets its own home directory (`HOME=/home/agent-mcp`, a tmpfs
+  it owns). The invoking UID usually owns no home in the image (and under `userns-remap` the image's
+  home directories show up with shifted owners), so `npm install` failed with `EACCES` on `~/.npm`,
+  and likewise any tool that caches under `$HOME`.
+- The `docker_shell` container is removed with `docker rm -f` instead of `docker stop`. Its PID 1
+  (`sleep infinity`) ignores SIGTERM, so `docker stop` always waited out the 10s grace period,
+  which delayed agent-mcp's exit by 10s on every shutdown.
 - `list_dir` no longer descends into hidden directories when `includeHidden` is false (it used to
   hide `.git` but still list `.git/config` etc.), and lists entries in name order.
 - `apply_patch` writes its temp file under a unique hidden name (it used `<name>.tmp`, overwriting
