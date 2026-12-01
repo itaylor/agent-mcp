@@ -63,3 +63,28 @@ fn test_normal_read_under_limit() {
     assert!(!res.truncated);
     assert_eq!(res.text, "line 1\nline 2\nline 3\n");
 }
+
+#[test]
+fn test_read_directory_is_invalid_argument() {
+    let (_temp_dir, ws) = setup_test_workspace();
+    fs::create_dir(ws.repo_root().join("test_dir")).unwrap();
+    let mut cache = RopeCache::new();
+
+    let err = run(
+        &ws,
+        &mut cache,
+        ReadExcerptArgs {
+            file_path: "test_dir".to_string(),
+            start_line: 1,
+            end_line: 1,
+            max_bytes: 1000,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err.code, ErrorCode::InvalidArgument),
+        "{:?}: {}",
+        err.code,
+        err.message
+    );
+}

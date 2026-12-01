@@ -1,5 +1,5 @@
 use crate::protocol::{EngineError, ErrorCode};
-use crate::workspace::{io_error, Workspace};
+use crate::workspace::{io_error, open_file, Workspace};
 use lru::LruCache;
 use ropey::Rope;
 use serde_json::json;
@@ -53,20 +53,7 @@ impl RopeCache {
     ) -> Result<(PathBuf, &Rope), EngineError> {
         let rel = ws.rel_path(user_path)?;
 
-        let mut file = ws
-            .dir()
-            .open(&rel)
-            .map_err(|e| io_error(e, user_path, "Failed to open file"))?;
-        let meta = file
-            .metadata()
-            .map_err(|e| io_error(e, user_path, "Failed to read file metadata"))?;
-        if meta.is_dir() {
-            return Err(EngineError::new(
-                ErrorCode::InvalidArgument,
-                "Path is a directory, not a file",
-            )
-            .with_details(json!({ "path": user_path })));
-        }
+        let (mut file, meta) = open_file(ws, &rel, user_path)?;
         let fresh_meta = file_meta(&meta).map_err(|e| {
             EngineError::new(ErrorCode::IoError, "Failed to read file metadata")
                 .with_details(json!({ "path": user_path, "io": e.to_string() }))

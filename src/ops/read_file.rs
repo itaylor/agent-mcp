@@ -1,5 +1,5 @@
 use crate::protocol::{EngineError, ErrorCode, ReadFileArgs, ReadFileResult};
-use crate::workspace::{io_error, Workspace};
+use crate::workspace::{io_error, open_file, Workspace};
 use serde_json::json;
 use std::io::Read;
 
@@ -13,21 +13,7 @@ pub fn run(ws: &Workspace, args: ReadFileArgs) -> Result<ReadFileResult, EngineE
 
     // Open once through the root capability; size and contents both come from
     // this handle, so the file can't be swapped between the check and the read.
-    let file = ws
-        .dir()
-        .open(&rel)
-        .map_err(|e| io_error(e, &args.file_path, "Failed to open file"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|e| io_error(e, &args.file_path, "Failed to read file metadata"))?;
-
-    if metadata.is_dir() {
-        return Err(EngineError::new(
-            ErrorCode::InvalidArgument,
-            "Path is a directory, not a file",
-        )
-        .with_details(json!({ "path": args.file_path })));
-    }
+    let (file, metadata) = open_file(ws, &rel, &args.file_path)?;
 
     let file_size = metadata.len();
     let too_large = |size: u64| {

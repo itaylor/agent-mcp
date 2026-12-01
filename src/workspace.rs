@@ -73,6 +73,39 @@ impl Workspace {
     }
 }
 
+/// Open a regular file for reading through the root capability, returning the
+/// handle and its metadata (taken from the handle, so they can't disagree).
+/// A directory is `INVALID_ARGUMENT` on every platform: Unix opens it and we
+/// see it in the metadata, but Windows refuses to open a directory as a file
+/// at all (ERROR_ACCESS_DENIED), so on an open failure we check what's there.
+pub fn open_file(
+    ws: &Workspace,
+    rel: &Path,
+    user_path: &str,
+) -> Result<(cap_std::fs::File, cap_std::fs::Metadata), EngineError> {
+    let not_a_file = || {
+        EngineError::new(
+            ErrorCode::InvalidArgument,
+            "Path is a directory, not a file",
+        )
+        .with_details(json!({ "path": user_path }))
+    };
+    let file = ws
+        .dir()
+        .open(rel)
+        .map_err(|e| match ws.dir().metadata(rel) {
+            Ok(m) if m.is_dir() => not_a_file(),
+            _ => io_error(e, user_path, "Failed to open file"),
+        })?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| io_error(e, user_path, "Failed to read file metadata"))?;
+    if metadata.is_dir() {
+        return Err(not_a_file());
+    }
+    Ok((file, metadata))
+}
+
 /// `create_dir_all` through the root capability. When a path component is a
 /// symlink leading outside the root, cap-std refuses to follow it and the
 /// `mkdir` then fails with "File exists"; report that as `PATH_OUTSIDE_ROOT`.
